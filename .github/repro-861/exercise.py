@@ -1,5 +1,6 @@
 """Real software-keyboard taps in an isolated iPhone 16 Pro or 17 simulator."""
 import json
+import os
 import pathlib
 import select
 import subprocess
@@ -8,6 +9,7 @@ import time
 import urllib.request
 
 udid, keyboard, directory, pid = sys.argv[1:]
+quick = os.environ.get('SCENARIO') == 'quick'
 out = pathlib.Path(directory)
 out.mkdir(parents=True, exist_ok=True)
 notes = (out / 'observations.jsonl').open('w')
@@ -25,14 +27,28 @@ driver = subprocess.Popen(['axe', 'serve', '--udid', udid],
 
 
 def command(line=None):
-    if line:
-        print(line, file=driver.stdin, flush=True)
-    if not select.select([driver.stdout], [], [], 120)[0]:
-        raise TimeoutError('No response from the input driver')
-    response = json.loads(driver.stdout.readline())
-    if response['didError']:
-        raise RuntimeError(response)
-    return response['data']['result']
+    initial = report() if line else None
+    for attempt in range(3):
+        if line:
+            print(line, file=driver.stdin, flush=True)
+        if not select.select([driver.stdout], [], [], 120)[0]:
+            raise TimeoutError('No response from the input driver')
+        response = json.loads(driver.stdout.readline())
+        if not response['didError']:
+            return response['data']['result']
+        reason = response.get('error', {}).get('code')
+        if line and reason == 'inputFailed':
+            # An overloaded runner can miss the tap acknowledgement. Never
+            # re-send an ambiguous tap. Require evidence from the test page.
+            time.sleep(2)
+            actual = report()
+            if actual['age_ms'] < 2000 and (actual['taps'] > initial['taps'] or actual['edits'] > initial['edits']):
+                print('Tap acknowledged by web page despite driver timeout', flush=True)
+                return {'outcome': 'completed'}
+        if not line or reason != 'rejectedBeforeInput' or attempt == 2:
+            raise RuntimeError(response)
+        print('Driver rejected this tap before delivery. Retrying.', flush=True)
+        time.sleep(4)
 
 
 def tap(x, y):
@@ -76,9 +92,16 @@ def field(key):
 def trace(name):
     # Sample only the test app's main-thread call tree, never process memory.
     try:
-        if not pid.isdigit() or not run('ps','-p',pid,'-o','comm=').strip().endswith('/Jellyfin.app/Jellyfin'):
-            print('The Jellyfin app is no longer running', flush=True)
+        if not pid.isdigit():
             return
+        app_path = run('ps', '-ww', '-p', pid, '-o', 'comm=').strip()
+        if not app_path.endswith(('/Baseline.app/Jellyfin', '/Patched.app/Jellyfin', '/Jellyfin.app/Jellyfin')):
+            # Require a matching PID from this specific simulator if ps abbreviates its output.
+            jobs = run('xcrun', 'simctl', 'spawn', udid, 'launchctl', 'list')
+            if not any('UIKitApplication:org.jellyfin.expo[' in row and row.split()[0] == pid
+                       for row in jobs.splitlines()):
+                print('Could not verify simulator process identity', flush=True)
+                return
         tree = run('/usr/bin/sample',pid,'2','10').split('Call graph:')[-1]
         tree = tree.split('Total number in stack')[0].split('Binary Images:')[0]
         lines = tree.splitlines()[:280]
@@ -110,6 +133,41 @@ def check():
         capture('no-login-page')
         raise RuntimeError('Did not reach the login form')
     before = capture('01-login')
+    if os.environ.get('SCENARIO') == 'password':
+        field('password')
+        first = capture('02-first-password-tap', 2.5)
+        if first['taps'] <= before['taps']:
+            raise RuntimeError('No touch reached the login page')
+        trace('02-password')
+        tap(180, 611)
+        tap(105, 611)
+        typed = capture('03-password-input', 2)
+        field('user')
+        switched = capture('04-username', 3)
+        if typed['focus'] != 'password' or typed['edits'] <= before['edits']:
+            raise RuntimeError('No entry with password focused first')
+        if switched['focus'] != 'user' or switched['age_ms'] > 3000:
+            raise RuntimeError('Failed to switch to username after entering password')
+        print('Completed password-first typing and switch to username.')
+        return
+    if quick:
+        if not wait_for('quick', 20):
+            raise RuntimeError('Quick Connect button did not appear')
+        field('quick')
+        capture('02-quick-connect', 1)
+        for _ in range(45):
+            if 'user' not in report()['fields']:
+                break
+            time.sleep(1)
+        capture('06-quick-signed-in', 3)
+    else:
+        login(before)
+    if wait_for('user', 1):
+        raise RuntimeError('Simulated sign-in did not advance')
+    search_page()
+
+
+def login(before):
     field('user')
     tapped = capture('02-first-tap', 2.5)
     if tapped['taps'] <= before['taps']:
@@ -154,8 +212,13 @@ def check():
         # The first tap may only have dismissed the keyboard as the form scrolled.
         field('submit')
         capture('06b-submitted', 4)
-    if wait_for('user', 1):
-        raise RuntimeError('Simulated sign-in did not advance')
+    if after['edits'] <= before['edits'] or typed['edits'] <= pw['edits'] or typed['focus'] != 'password':
+        raise RuntimeError('Login input not confirmed')
+    if keyboard == 'zh' and not after['han']:
+        raise RuntimeError('Chinese login input not confirmed')
+
+
+def search_page():
     # Tap search in the actual Jellyfin Web header. Also test re-focusing the
     # search field once the keyboard has been dismissed.
     tap(325, 86)
@@ -163,21 +226,24 @@ def check():
         capture('no-search')
         raise RuntimeError('Did not reach search')
     search = capture('07-search', 1.5)
+    if quick:
+        trace('07-search')
     tap(359, 503)
     capture('08-dismiss', .9)
     field('search')
     capture('09-refocus', 1.4)
     result = enter('10-search')
     if result['edits'] <= search['edits'] or result['age_ms'] > 3000:
+        trace('10-no-input')
+        tap(80, 86)
+        capture('11-back-after-no-input', 4)
         raise RuntimeError('No search input confirmed')
     tap(80, 86)
     last = capture('11-back', 1.5)
     if 'search' in last.get('fields', {}) or last['age_ms'] > 3000:
         raise RuntimeError('Navigation after search not confirmed')
-    if after['edits'] <= before['edits'] or typed['edits'] <= pw['edits'] or typed['focus'] != 'password':
-        raise RuntimeError('Login input not confirmed')
-    if keyboard == 'zh' and (not after['han'] or result['han'] <= search['han']):
-        raise RuntimeError('Chinese characters not confirmed in both fields; inspect images')
+    if keyboard == 'zh' and result['han'] <= search['han']:
+        raise RuntimeError('Chinese search input not confirmed; inspect images')
     if keyboard == 'en' and (result['han'] or result['compositions']):
         raise RuntimeError('English control not confirmed')
     print('Completed simulated login, search entry and navigation. Check keyboard screenshots.')

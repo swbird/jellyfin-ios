@@ -1,6 +1,8 @@
 const http=require('node:http'),fs=require('node:fs'),path=require('node:path')
 const web=path.resolve(process.argv[2])
 let observation = {}
+const quick=process.env.SCENARIO==='quick'
+const demoCode={Code:'000861',Secret:'fixture-only'}
 const host='127.0.0.1',port=18612
 const uid='1234567890abcdef1234567890abcdef', serverId='f'.repeat(32)
 const info={LocalAddress:'http://127.0.0.1:18612',ServerName:'Jellyfin 861 Test',Version:'12.4.0',ProductName:'Jellyfin Server',Id:serverId,StartupWizardCompleted:true,OperatingSystem:'Linux'}
@@ -36,12 +38,15 @@ const server=http.createServer((req,res)=>{
  if(p==="/users/authenticatebyname")console.log("Simulated sign-in")
  if(p==='/system/info/public'||p==='/system/info')return json(info)
  if(p==='/system/ping')return send(200,'text/plain','Jellyfin Server')
- if(p==='/quickconnect/enabled')return json(false)
+ if(p==='/quickconnect/enabled')return json(quick)
+ if(quick&&p==='/quickconnect/initiate')return json({...demoCode,Authenticated:false})
+ if(quick&&p==='/quickconnect/connect')return json({...demoCode,Authenticated:true})
+ if(quick&&p==='/users/authenticatewithquickconnect')console.log("Simulated Quick Connect")
  if(p==='/branding/configuration')return json({LoginDisclaimer:'Local simulated API',CustomCss:'',SplashscreenEnabled:false})
  if(p.startsWith('/branding/css'))return send(200,'text/css','')
  if(p.startsWith('/branding/'))return send(404,'text/plain','')
  if(p==='/users/public')return json([])
- if(p==='/users/authenticatebyname')return json({User:user,SessionInfo:{Id:'861',UserId:uid,ServerId:serverId,UserName:user.Name,SupportedCommands:[],PlayableMediaTypes:['Audio','Video']},AccessToken:'local-demo-only-861',ServerId:serverId})
+ if(p==='/users/authenticatebyname'||(quick&&p==='/users/authenticatewithquickconnect'))return json({User:user,SessionInfo:{Id:'861',UserId:uid,ServerId:serverId,UserName:user.Name,SupportedCommands:[],PlayableMediaTypes:['Audio','Video']},AccessToken:'local-demo-only-861',ServerId:serverId})
  if(p==='/users/me'||p==='/users/'+uid)return json(user)
  if(p==='/users')return json([user])
  if(p.startsWith('/displaypreferences'))return json({Id:'usersettings',SortBy:'SortName',SortOrder:'Ascending',CustomPrefs:{},Client:'emby'})

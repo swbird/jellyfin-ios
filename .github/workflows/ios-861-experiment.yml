@@ -10,74 +10,41 @@ permissions:
   contents: read
 
 jobs:
-  package:
+  compare:
+    if: github.event.before == 'dc9ebfab41f25344206a9bf0f0e25b29e025d73e' && github.repository == 'swbird/jellyfin-ios' && github.actor == 'swbird'
     permissions:
       contents: read
       actions: read
-    if: github.event.before == 'd28efd95db66b861b7b943b2af980a64c832eb72' && github.repository == 'swbird/jellyfin-ios' && github.actor == 'swbird'
-    runs-on: macos-26
-    timeout-minutes: 40
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-      COCOAPODS_DISABLE_STATS: 'true'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: 20.20.0
-          package-manager-cache: false
-      - uses: ruby/setup-ruby@be3c7df29b3349ec6bcfc6b4792f1cf9f5237d18
-        with:
-          ruby-version: 3.1.7
-          bundler-cache: true
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          github-token: ${{ github.token }}
-          run-id: '50590578595'
-          name: simulator-builds
-          path: ${{ runner.temp }}/original
-      - name: Backport React Native 51988 to the same v1.8.0.5 release
-        run: |
-          xcodebuild -version
-          npm ci --no-audit --no-fund
-          source_file=node_modules/react-native/React/Views/RCTView.m
-          cp "$source_file" "$RUNNER_TEMP/before.m"
-          git apply .github/repro-861/react-native-51988.patch
-          git apply --reverse --check .github/repro-861/react-native-51988.patch
-          diff -u "$RUNNER_TEMP/before.m" "$source_file" || test $? = 1
-          cd ios
-          bundle exec pod install --deployment
-          cd ..
-          bash .github/repro-861/build.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: simulator-builds
-          path: ${{ runner.temp }}/arms.tgz
-          if-no-files-found: error
-          retention-days: 1
-
-  compare:
-    needs: package
     runs-on: xcode-27
     timeout-minutes: 40
     strategy:
       fail-fast: false
       max-parallel: 4
       matrix:
-        ios: ['27.2', '27.0']
-        variant: [Baseline-zh, Patched-zh, Baseline-en, Patched-en]
+        include:
+          - {ios: '27.2', variant: Baseline-zh, scenario: manual}
+          - {ios: '27.2', variant: Patched-zh, scenario: manual}
+          - {ios: '27.2', variant: Baseline-zh, scenario: quick}
+          - {ios: '27.2', variant: Patched-zh, scenario: quick}
+          - {ios: '27.2', variant: Baseline-zh, scenario: password}
+          - {ios: '27.2', variant: Patched-zh, scenario: password}
+          - {ios: '27.0', variant: Baseline-zh, scenario: manual}
+          - {ios: '27.0', variant: Patched-zh, scenario: manual}
+          - {ios: '27.0', variant: Baseline-en, scenario: manual}
+          - {ios: '27.0', variant: Patched-en, scenario: manual}
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       IOS: ${{ matrix.ios }}
       CASE: ${{ matrix.variant }}
+      SCENARIO: ${{ matrix.scenario }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
+          github-token: ${{ github.token }}
+          run-id: '50594896138'
           name: simulator-builds
           path: ${{ runner.temp }}
       - name: Prepare simulator inputs
@@ -87,6 +54,9 @@ jobs:
           mkdir -p evidence
           cd "$RUNNER_TEMP"
           tar -xzf arms.tgz
+          echo 'e5de4bf30bbac3f59409f33766e029ce727081649356dbde6252843d07a562ef  Baseline.app/Jellyfin' | shasum -a 256 -c -
+          echo '57dc4e47ce7cdeb4086ca2cb70fed8d102fedf7a702519aa0eaa9df6b579b6a7  Patched.app/Jellyfin' | shasum -a 256 -c -
+          cmp Baseline.app/main.jsbundle Patched.app/main.jsbundle
           curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --max-time 120 'https://repo.jellyfin.org/debian/pool/main/j/jellyfin/jellyfin-web_12.4+deb12_all.deb' -o web.deb
           echo '0a676b7498b808f3a56282b45c0204e22d1eeb20968b00d1528d8da7143ac0ca  web.deb' | shasum -a 256 -c -
           ar -p web.deb data.tar.xz | tar -xJf -
@@ -114,7 +84,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: observations-${{ matrix.ios }}-${{ matrix.variant }}
+          name: observations-${{ matrix.ios }}-${{ matrix.variant }}-${{ matrix.scenario }}
           path: evidence/
           retention-days: 3
           if-no-files-found: warn

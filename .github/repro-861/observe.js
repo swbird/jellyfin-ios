@@ -2,6 +2,7 @@
 (() => {
     const fields = {
         user: '#txtManualName',
+        quick: 'button.btnQuick',
         password: '#txtManualPassword',
         submit: 'form button[type=submit].button-submit',
         search: '#searchTextInput'
