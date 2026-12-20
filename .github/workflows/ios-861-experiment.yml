@@ -1,0 +1,91 @@
+name: iOS 27 keyboard comparison
+on:
+  push:
+    branches: [codex/861-ios27-repro]
+    paths:
+      - .github/repro-861/**
+      - .github/workflows/ios-861-experiment.yml
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: github.event.created && github.repository == 'swbird/jellyfin-ios' && github.actor == 'swbird'
+    runs-on: macos-26
+    timeout-minutes: 40
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      COCOAPODS_DISABLE_STATS: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 20.20.0
+          package-manager-cache: false
+      - uses: ruby/setup-ruby@be3c7df29b3349ec6bcfc6b4792f1cf9f5237d18
+        with:
+          ruby-version: 3.1.7
+          bundler-cache: true
+      - name: Build v1.8.0.5 and the single-prop variant
+        run: |
+          xcodebuild -version
+          npm ci --no-audit --no-fund
+          cd ios
+          bundle exec pod install --deployment
+          cd ..
+          bash .github/repro-861/build.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: simulator-builds
+          path: ${{ runner.temp }}/arms.tgz
+          if-no-files-found: error
+          retention-days: 1
+
+  compare:
+    needs: package
+    runs-on: xcode-27
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        ios: ['27.0', '27.2']
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      IOS: ${{ matrix.ios }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: simulator-builds
+          path: ${{ runner.temp }}
+      - name: Prepare simulator inputs
+        run: |
+          xcodebuild -version
+          xcrun simctl list runtimes
+          mkdir -p evidence
+          cd "$RUNNER_TEMP"
+          tar -xzf arms.tgz
+          curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --max-time 120 'https://repo.jellyfin.org/debian/pool/main/j/jellyfin/jellyfin-web_12.4+deb12_all.deb' -o web.deb
+          echo '0a676b7498b808f3a56282b45c0204e22d1eeb20968b00d1528d8da7143ac0ca  web.deb' | shasum -a 256 -c -
+          ar -p web.deb data.tar.xz | tar -xJf -
+          test -e usr/share/jellyfin/web/index.html
+          curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --max-time 120 'https://github.com/cameroncooke/AXe/releases/download/v2.3.0/AXe-macOS-v2.3.0-universal.tar.gz' -o axe.tgz
+          echo '30ce35792b98bf65374383ff68c764a55241402b4948f8bf660b156ddcb0357a  axe.tgz' | shasum -a 256 -c -
+          mkdir axetool
+          tar -xzf axe.tgz -C axetool
+          echo "$RUNNER_TEMP/axetool" >> "$GITHUB_PATH"
+      - name: Compare both builds with Pinyin and English keyboards
+        run: bash .github/repro-861/compare.sh
+      - name: Preserve screenshots and observations
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: observations-${{ matrix.ios }}
+          path: evidence/
+          retention-days: 3
+          if-no-files-found: warn
