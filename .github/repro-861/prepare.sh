@@ -11,25 +11,28 @@ case "$mode" in
     zh) first=$zh; second=$en;;
     *) exit 2;;
 esac
-boot() {
-    xcrun simctl bootstatus "$id" -b > /dev/null
-}
-pref() {
-    xcrun simctl spawn "$id" defaults write "$@"
-}
-boot
-# Keep the same language and locale for both keyboards.
-pref -g AppleLanguages -array zh-Hans-CN en-US
-pref -g AppleLocale -string zh_CN
-pref -g AppleKeyboards -array "$first" "$second" emoji
-pref -g ApplePasscodeKeyboards -array "$first" "$second" emoji
-pref com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool true
-pref com.apple.keyboard.preferences HardwareKeyboardLastSeen -bool false
-pref com.apple.keyboard.preferences AutomaticMinimizationEnabled -bool false
-pref com.apple.keyboard.preferences KeyboardLastUsed -string "$first"
-pref com.apple.keyboard.preferences KeyboardsCurrentAndNext -array "$first" "$first" "$second"
-xcrun simctl shutdown "$id"
-boot
+# Before the first boot, only in the freshly created test device.
+python3 - "$id" "$first" "$second" <<'PY'
+import pathlib, plistlib, sys, uuid
+udid, first, second = sys.argv[1:]
+device = pathlib.Path.home()/'Library/Developer/CoreSimulator/Devices'/str(uuid.UUID(udid)).upper()
+device_name = plistlib.loads((device/'device.plist').read_bytes())['name']
+assert device_name in ['JF-Baseline-zh','JF-Baseline-en','JF-Patched-zh','JF-Patched-en']
+prefs = device/'data/Library/Preferences'
+def update(name, **kw):
+    path = prefs/(name+'.plist')
+    obj = plistlib.loads(path.read_bytes()) if path.exists() else {}
+    obj.update(kw)
+    path.write_bytes(plistlib.dumps(obj, fmt=plistlib.FMT_BINARY))
+boards = [first,second,'emoji']
+update('.GlobalPreferences', AppleLanguages=['zh-Hans-CN','en-US'], AppleLocale='zh_CN',
+       AppleKeyboards=boards, ApplePasscodeKeyboards=boards)
+update('com.apple.keyboard.preferences', DidShowContinuousPathIntroduction=True,
+       HardwareKeyboardLastSeen=False, AutomaticMinimizationEnabled=False,
+       KeyboardLastUsed=first, KeyboardsCurrentAndNext=[first,first,second])
+PY
+xcrun simctl bootstatus "$id" -b | tail -8
+uptime
 xcrun simctl install "$id" "$app"
 data=$(xcrun simctl get_app_container "$id" org.jellyfin.expo data)
 # The ordinary Add Server screen saves the server URL in the same format.
@@ -43,5 +46,4 @@ const server = {id:'local-fixture',url:'http://127.0.0.1:18612/'};
 const ServerStore = JSON.stringify({state:{servers:[server]},version:0});
 fs.writeFileSync(path.join(dir,'manifest.json'),JSON.stringify({ServerStore}),{flag:'wx'});
 NODE
-xcrun simctl spawn "$id" defaults read com.apple.keyboard.preferences KeyboardsCurrentAndNext
-xcrun simctl launch "$id" org.jellyfin.expo
+xcrun simctl spawn "$id" defaults read com.apple.keyboard.preferences KeyboardsCurrentAndNext || true

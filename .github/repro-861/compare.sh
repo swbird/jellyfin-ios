@@ -1,39 +1,35 @@
 #!/bin/bash
-# Runs on disposable macOS runners. No physical devices, signing or Jellyfin account.
+# One fresh device per runner, with only a simulated local server.
 set -euo pipefail
 test "$GITHUB_ACTIONS" = true
 test "$GITHUB_REPOSITORY" = swbird/jellyfin-ios
 tools=.github/repro-861
-runtime="com.apple.CoreSimulator.SimRuntime.iOS-${IOS/./-}"
-xcrun simctl list runtimes | grep -F "$runtime"
+if [[ "$1" = prepare ]]; then
+    runtime="com.apple.CoreSimulator.SimRuntime.iOS-${IOS/./-}"
+    xcrun simctl list runtimes | grep -F "$runtime"
+    if ! id=$(xcrun simctl create "JF-$CASE" com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro "$runtime"); then
+        echo "Falling back to iPhone 17" | tee evidence/model.txt
+        id=$(xcrun simctl create "JF-$CASE" com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$runtime")
+    else
+        echo "iPhone 16 Pro" | tee evidence/model.txt
+    fi
+    echo "$id" > "$RUNNER_TEMP/udid"
+    bash "$tools/prepare.sh" "$id" "${CASE#*-}" "$RUNNER_TEMP/${CASE%-*}.app"
+    exit
+fi
+id=$(cat "$RUNNER_TEMP/udid")
 node "$tools/server.cjs" "$RUNNER_TEMP/usr/share/jellyfin/web" &
 web_pid=$!
 trap 'kill "$web_pid" 2>/dev/null || true' EXIT
-sleep 1
-curl --fail --silent http://127.0.0.1:18612/system/info/public
+curl --fail --silent --retry 5 --retry-connrefused http://127.0.0.1:18612/system/info/public
 echo
-failed=0
-for test_case in Baseline-zh Baseline-en Candidate-zh Candidate-en; do
-    app="${test_case%-*}"
-    mode="${test_case#*-}"
-    echo "::group::$test_case"
-    echo "iOS $IOS / $app / $mode"
-    evidence="evidence/$test_case"
-    mkdir -p "$evidence"
-    if ! id=$(xcrun simctl create "JF-$test_case" com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro "$runtime"); then
-        id=$(xcrun simctl create "JF-$test_case" com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$runtime")
-    fi
-    # Both phone models have a 402 x 874 point portrait viewport.
-    if bash "$tools/prepare.sh" "$id" "$mode" "$RUNNER_TEMP/$app.app" &&
-       python3 "$tools/exercise.py" "$id" "$mode" "$evidence"; then
-        echo "$IOS $test_case: completed" >> "$GITHUB_STEP_SUMMARY"
-    else
-        echo "$IOS $test_case: needs inspection" >> "$GITHUB_STEP_SUMMARY"
-        xcrun simctl io "$id" screenshot "$evidence/end.png" || true
-        failed=1
-    fi
-    xcrun simctl shutdown "$id" || true
-    xcrun simctl delete "$id"
-    echo "::endgroup::"
-done
-exit "$failed"
+uptime
+xcrun simctl launch "$id" org.jellyfin.expo | tee "$RUNNER_TEMP/launch-861.txt"
+pid=$(awk '/^org.jellyfin.expo:/ {print $2}' "$RUNNER_TEMP/launch-861.txt")
+if python3 "$tools/exercise.py" "$id" "${CASE#*-}" evidence "$pid" 2>&1 | tee evidence/exercise.log; then
+    echo "$IOS $CASE completed" >> "$GITHUB_STEP_SUMMARY"
+else
+    echo "$IOS $CASE needs inspection" >> "$GITHUB_STEP_SUMMARY"
+    xcrun simctl io "$id" screenshot evidence/end.png || true
+    exit 1
+fi

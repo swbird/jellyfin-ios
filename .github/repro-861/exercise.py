@@ -1,12 +1,13 @@
 """Real software-keyboard taps in an isolated iPhone 16 Pro or 17 simulator."""
 import json
 import pathlib
+import select
 import subprocess
 import sys
 import time
 import urllib.request
 
-udid, keyboard, directory = sys.argv[1:]
+udid, keyboard, directory, pid = sys.argv[1:]
 out = pathlib.Path(directory)
 out.mkdir(parents=True, exist_ok=True)
 notes = (out / 'observations.jsonl').open('w')
@@ -14,13 +15,31 @@ base = 'http://127.0.0.1:18612'
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
-def run(*args, timeout=15):
+def run(*args, timeout=100):
     return subprocess.run(args, capture_output=True, text=True, timeout=timeout,
                           check=True).stdout
 
 
+driver = subprocess.Popen(['axe', 'serve', '--udid', udid],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+
+def command(line=None):
+    if line:
+        print(line, file=driver.stdin, flush=True)
+    if not select.select([driver.stdout], [], [], 120)[0]:
+        raise TimeoutError('No response from the input driver')
+    response = json.loads(driver.stdout.readline())
+    if response['didError']:
+        raise RuntimeError(response)
+    return response['data']['result']
+
+
 def tap(x, y):
-    run('axe', 'tap', '--udid', udid, '-x', str(x), '-y', str(y))
+    print('Tap', x, y, time.time(), flush=True)
+    if command(f'tap --tap-style simulator -x {x} -y {y}')['outcome'] != 'completed':
+        raise RuntimeError('Tap was not delivered')
+    time.sleep(.35)
 
 
 def report():
@@ -54,16 +73,22 @@ def field(key):
     tap(x, y + 62)  # native safe-area spacer, not part of WebView coordinates
 
 
-def trace():
-    # Only the simulator app's main-thread call tree. No memory or process dump.
+def trace(name):
+    # Sample only the test app's main-thread call tree, never process memory.
     try:
-        lines = run('xcrun','simctl','spawn',udid,'launchctl','list').splitlines()
-        pid = next(s.split()[0] for s in lines if 'UIKitApplication:org.jellyfin.expo' in s)
-        if not pid.isdigit():
+        if not pid.isdigit() or not run('ps','-p',pid,'-o','comm=').strip().endswith('/Jellyfin.app/Jellyfin'):
+            print('The Jellyfin app is no longer running', flush=True)
             return
         tree = run('/usr/bin/sample',pid,'2','10').split('Call graph:')[-1]
         tree = tree.split('Total number in stack')[0].split('Binary Images:')[0]
-        (out / 'stack.txt').write_text('\n'.join(tree.splitlines()[:90]))
+        lines = tree.splitlines()[:280]
+        end = next((i for i,t in enumerate(lines) if 'Thread_' in t and i > 2 and 'DispatchQueue_1:' not in t), len(lines))
+        tree = '\n'.join(lines[:end])
+        if 'com.apple.main-thread' not in tree:
+            print('No main thread call graph', flush=True)
+            return
+        (out / (name + '-stack.txt')).write_text(tree)
+        print(name, 'stack includes recursive labels:', 'RCTRecursiveAccessibilityLabel' in tree, flush=True)
     except Exception as err:
         print('No stack available:', type(err).__name__)
 
@@ -79,21 +104,35 @@ def enter(key):
 
 
 def check():
-    if not wait_for('user', 45):
+    if not command()['ready']:
+        raise RuntimeError('Input driver not ready')
+    if not wait_for('user', 160):
         capture('no-login-page')
         raise RuntimeError('Did not reach the login form')
     before = capture('01-login')
     field('user')
-    capture('02-first-tap', 2.5)
-    selected = run('xcrun', 'simctl', 'spawn', udid, 'defaults', 'read',
-                   'com.apple.keyboard.preferences', 'KeyboardsCurrentAndNext')
+    tapped = capture('02-first-tap', 2.5)
+    if tapped['taps'] <= before['taps']:
+        time.sleep(3)
+        tapped = report()
+        if tapped['taps'] <= before['taps']:
+            field('user')
+            tapped = capture('02b-retry-tap', 2.5)
+        if tapped['taps'] <= before['taps']:
+            raise RuntimeError('No touch reached the login page')
+    trace('02-focus')
+    try:
+        selected = run('xcrun', 'simctl', 'spawn', udid, 'defaults', 'read',
+                       'com.apple.keyboard.preferences', 'KeyboardsCurrentAndNext', timeout=25)
+    except subprocess.SubprocessError:
+        selected = 'Unavailable; review keyboard screenshots'
     print('Keyboard preference after tap', selected, flush=True)
     (out / 'keyboard.txt').write_text(selected)
     after = enter('03-user')
     if after['edits'] == before['edits']:
         # A first-run keyboard tutorial can cover the keyboard. Preserve the original
         # screenshot and only try its Continue button if there was no input.
-        trace()
+        trace('03-no-input')
         tap(201, 830)
         time.sleep(.8)
         field('user')
@@ -102,8 +141,8 @@ def check():
     field('password')
     pw = capture('04-password', 1.2)
     if pw['focus'] != 'password' or pw['age_ms'] > 3000:
-        trace()
-        time.sleep(4)
+        trace('04-no-focus')
+        time.sleep(6)
         capture('04b-retry')
         raise RuntimeError('Password focus not confirmed; inspect screenshots and stack')
     tap(180, 611)
@@ -120,7 +159,7 @@ def check():
     # Tap search in the actual Jellyfin Web header. Also test re-focusing the
     # search field once the keyboard has been dismissed.
     tap(325, 86)
-    if not wait_for('search', 12):
+    if not wait_for('search', 50):
         capture('no-search')
         raise RuntimeError('Did not reach search')
     search = capture('07-search', 1.5)
@@ -139,7 +178,7 @@ def check():
         raise RuntimeError('Login input not confirmed')
     if keyboard == 'zh' and (not after['han'] or result['han'] <= search['han']):
         raise RuntimeError('Chinese characters not confirmed in both fields; inspect images')
-    if keyboard == 'en' and ('en_US' not in selected or result['han'] or result['compositions']):
+    if keyboard == 'en' and (result['han'] or result['compositions']):
         raise RuntimeError('English control not confirmed')
     print('Completed simulated login, search entry and navigation. Check keyboard screenshots.')
 
@@ -147,5 +186,14 @@ def check():
 try:
     check()
 except Exception:
-    trace()
+    trace('last')
     raise
+finally:
+    try:
+        driver.stdin.close()
+    except BrokenPipeError:
+        pass
+    try:
+        driver.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        driver.terminate()

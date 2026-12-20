@@ -1,5 +1,5 @@
 #!/bin/bash
-# Release build, no signing and no additional native code.
+# Release build with only the RCTView backport. No signing or instrumentation.
 set -euo pipefail
 build="$RUNNER_TEMP/Release861"
 mkdir -p "$build" "$RUNNER_TEMP/arms"
@@ -21,25 +21,18 @@ build_target() {
 app="$build/Products/Release-iphonesimulator/Jellyfin.app"
 build_target ios/Pods/Pods.xcodeproj Pods-Jellyfin
 build_target ios/Jellyfin.xcodeproj Jellyfin
-cp -R "$app" "$RUNNER_TEMP/arms/Baseline.app"
-# Only change this one WebView prop in the second build.
-python3 - <<'PY'
-from pathlib import Path
-file = Path('components/NativeShellWebView.tsx')
-s = file.read_text()
-line = 'allowsInlineMediaPlayback={true}'
-assert s.count(line) == 1
-file.write_text(s.replace(line, 'autoManageStatusBarEnabled={false}\n\t\t\t' + line))
-PY
-git diff -- components/NativeShellWebView.tsx
-build_target ios/Jellyfin.xcodeproj Jellyfin
-cp -R "$app" "$RUNNER_TEMP/arms/Candidate.app"
+cp -R "$app" "$RUNNER_TEMP/arms/Patched.app"
 cd "$RUNNER_TEMP/arms"
-cmp Baseline.app/Jellyfin Candidate.app/Jellyfin
-if cmp -s Baseline.app/main.jsbundle Candidate.app/main.jsbundle; then
-    echo 'The candidate JS bundle was not rebuilt.'
+# Reuse the first run's original 1.8.0.5 and the exact same JS in both apps.
+tar -xzf "$RUNNER_TEMP/original/arms.tgz" Baseline.app
+echo 'e5de4bf30bbac3f59409f33766e029ce727081649356dbde6252843d07a562ef  Baseline.app/Jellyfin' | shasum -a 256 -c -
+echo 'a9836841869c1c961a940e94eb0bbade89bfdff599264ed4aedabcab357da912  Baseline.app/main.jsbundle' | shasum -a 256 -c -
+shasum -a 256 Patched.app/main.jsbundle
+cp Baseline.app/main.jsbundle Patched.app/main.jsbundle
+cmp Baseline.app/main.jsbundle Patched.app/main.jsbundle
+if cmp -s Baseline.app/Jellyfin Patched.app/Jellyfin; then
+    echo 'Expected a different native build.'
     exit 1
 fi
-grep -q autoManageStatusBarEnabled Candidate.app/main.jsbundle
 shasum -a 256 */Jellyfin */main.jsbundle
-tar -czf "$RUNNER_TEMP/arms.tgz" Baseline.app Candidate.app
+tar -czf "$RUNNER_TEMP/arms.tgz" Baseline.app Patched.app
