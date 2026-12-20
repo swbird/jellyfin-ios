@@ -135,6 +135,8 @@ def check():
         capture('no-login-page')
         raise RuntimeError('Did not reach the login form')
     before = capture('01-login')
+    if not picker:
+        trace('01-before-input')
     if picker:
         if 'user' in before['fields'] or 'profile' not in before['fields']:
             raise RuntimeError('Expected the user picker with no login field')

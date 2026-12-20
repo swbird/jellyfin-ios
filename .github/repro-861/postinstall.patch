@@ -1,0 +1,13 @@
+diff --git a/package.json b/package.json
+index 3a66320..ca81d4e 100644
+--- a/package.json
++++ b/package.json
+@@ -2,7 +2,7 @@
+   "name": "jellyfin-ios",
+   "version": "1.8.1",
+   "scripts": {
+-    "postinstall": "git apply patches/boost1760.patch || true",
++    "postinstall": "(git apply patches/boost1760.patch || true) && (git apply --reverse --check -q patches/react-native-51988.patch || git apply patches/react-native-51988.patch)",
+     "start": "expo start --dev-client",
+     "android": "expo run:android",
+     "ios": "expo run:ios",

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Release build with only the RCTView backport. No signing or instrumentation.
+# Run on the fork's pinned master with npm ci and the two-file fix already applied.
 set -euo pipefail
 build="$RUNNER_TEMP/Release861"
 mkdir -p "$build" "$RUNNER_TEMP/arms"
@@ -19,20 +19,26 @@ build_target() {
     tail -2 "$log"
 }
 app="$build/Products/Release-iphonesimulator/Jellyfin.app"
+source_file=node_modules/react-native/React/Views/RCTView.m
+cp "$source_file" "$build/installed.m"
+git apply --reverse patches/react-native-51988.patch
+echo '4996f1d2f948a8e680677c0342c04aee53badd3010000c2992390af4bea5b22e  node_modules/react-native/React/Views/RCTView.m' | shasum -a 256 -c -
+build_target ios/Pods/Pods.xcodeproj Pods-Jellyfin
+build_target ios/Jellyfin.xcodeproj Jellyfin
+cp -R "$app" "$RUNNER_TEMP/arms/Baseline.app"
+
+# Rebuild with exactly the RCTView.m produced by postinstall during npm ci.
+cp "$build/installed.m" "$source_file"
+git apply --reverse --check patches/react-native-51988.patch
 build_target ios/Pods/Pods.xcodeproj Pods-Jellyfin
 build_target ios/Jellyfin.xcodeproj Jellyfin
 cp -R "$app" "$RUNNER_TEMP/arms/Patched.app"
 cd "$RUNNER_TEMP/arms"
-# Reuse the first run's original 1.8.0.5 and the exact same JS in both apps.
-tar -xzf "$RUNNER_TEMP/original/arms.tgz" Baseline.app
-echo 'e5de4bf30bbac3f59409f33766e029ce727081649356dbde6252843d07a562ef  Baseline.app/Jellyfin' | shasum -a 256 -c -
-echo 'a9836841869c1c961a940e94eb0bbade89bfdff599264ed4aedabcab357da912  Baseline.app/main.jsbundle' | shasum -a 256 -c -
-shasum -a 256 Patched.app/main.jsbundle
-cp Baseline.app/main.jsbundle Patched.app/main.jsbundle
+shasum -a 256 */Jellyfin */main.jsbundle
 cmp Baseline.app/main.jsbundle Patched.app/main.jsbundle
 if cmp -s Baseline.app/Jellyfin Patched.app/Jellyfin; then
     echo 'Expected a different native build.'
     exit 1
 fi
-shasum -a 256 */Jellyfin */main.jsbundle
-tar -czf "$RUNNER_TEMP/arms.tgz" Baseline.app Patched.app
+shasum -a 256 */Jellyfin */main.jsbundle > checksums.txt
+tar -czf "$RUNNER_TEMP/arms.tgz" Baseline.app Patched.app checksums.txt

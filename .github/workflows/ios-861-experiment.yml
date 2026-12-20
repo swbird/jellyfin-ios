@@ -1,4 +1,4 @@
-name: iOS 27 keyboard comparison
+name: iOS 27 keyboard comparison on master
 on:
   push:
     branches: [codex/861-ios27-repro]
@@ -10,22 +10,65 @@ permissions:
   contents: read
 
 jobs:
-  compare:
-    if: github.event.before == '8c72733817cefe2f04309e533ecfc797dd46bedb' && github.repository == 'swbird/jellyfin-ios' && github.actor == 'swbird'
+  package:
     permissions:
       contents: read
-      actions: read
+    if: github.event.before == '144f83ff9bdd62e220f9c831eab600a8a7ac7c75' && github.repository == 'swbird/jellyfin-ios' && github.actor == 'swbird'
+    runs-on: macos-26
+    timeout-minutes: 40
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      COCOAPODS_DISABLE_STATS: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: cp -R .github/repro-861 "$RUNNER_TEMP/repro-861"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 8f7540917d6157159edde7052c950df7a916e213
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 20.20.0
+          package-manager-cache: false
+      - uses: ruby/setup-ruby@be3c7df29b3349ec6bcfc6b4792f1cf9f5237d18
+        with:
+          ruby-version: 3.1.7
+          bundler-cache: true
+      - name: Install the proposed fix on the current master
+        run: |
+          xcodebuild -version
+          test "$(git rev-parse HEAD)" = 8f7540917d6157159edde7052c950df7a916e213
+          git apply "$RUNNER_TEMP/repro-861/postinstall.patch"
+          cp "$RUNNER_TEMP/repro-861/react-native-51988.patch" patches/
+          echo '8076ab957cfba7056873c37dd7e84b1146d5a7072a42d81d65976bdf32c78c0e  package.json' | shasum -a 256 -c -
+          echo '6131cb561102d8eee1224333ac85afc77da391f35339d55103433985e58da60a  patches/react-native-51988.patch' | shasum -a 256 -c -
+          npm ci --no-audit --no-fund
+          echo 'f8fdbc1763c9db7d379ef3fee567895a0a2efe81aca6d8be3f2ab94e65d7e71b  node_modules/react-native/React/Views/RCTView.m' | shasum -a 256 -c -
+          git apply --reverse --check patches/react-native-51988.patch
+          cd ios
+          bundle exec pod install --deployment
+      - name: Compare the stock and installed RCTView on master
+        run: bash "$RUNNER_TEMP/repro-861/build.sh"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: simulator-builds
+          path: ${{ runner.temp }}/arms.tgz
+          if-no-files-found: error
+          retention-days: 1
+
+  compare:
+    needs: package
     runs-on: xcode-27
     timeout-minutes: 40
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 2
       matrix:
-        include:
-          - {ios: '27.2', variant: Baseline-zh, scenario: picker-quick}
-          - {ios: '27.2', variant: Patched-zh, scenario: picker-quick}
-          - {ios: '27.2', variant: Baseline-zh, scenario: picker-manual}
-          - {ios: '27.2', variant: Patched-zh, scenario: picker-manual}
+        ios: ['27.2']
+        variant: [Baseline-zh, Patched-zh]
+        scenario: [manual]
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       IOS: ${{ matrix.ios }}
@@ -37,8 +80,6 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          github-token: ${{ github.token }}
-          run-id: '50594896138'
           name: simulator-builds
           path: ${{ runner.temp }}
       - name: Prepare simulator inputs
@@ -48,8 +89,7 @@ jobs:
           mkdir -p evidence
           cd "$RUNNER_TEMP"
           tar -xzf arms.tgz
-          echo 'e5de4bf30bbac3f59409f33766e029ce727081649356dbde6252843d07a562ef  Baseline.app/Jellyfin' | shasum -a 256 -c -
-          echo '57dc4e47ce7cdeb4086ca2cb70fed8d102fedf7a702519aa0eaa9df6b579b6a7  Patched.app/Jellyfin' | shasum -a 256 -c -
+          shasum -a 256 -c checksums.txt
           cmp Baseline.app/main.jsbundle Patched.app/main.jsbundle
           curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --max-time 120 'https://repo.jellyfin.org/debian/pool/main/j/jellyfin/jellyfin-web_12.4+deb12_all.deb' -o web.deb
           echo '0a676b7498b808f3a56282b45c0204e22d1eeb20968b00d1528d8da7143ac0ca  web.deb' | shasum -a 256 -c -
