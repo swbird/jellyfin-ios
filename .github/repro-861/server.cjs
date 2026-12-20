@@ -1,7 +1,9 @@
 const http=require('node:http'),fs=require('node:fs'),path=require('node:path')
 const web=path.resolve(process.argv[2])
 let observation = {}
-const quick=process.env.SCENARIO==='quick'
+const scenario=process.env.SCENARIO||'manual'
+const picker=scenario.startsWith('picker-')
+const quick=scenario==='quick'||scenario==='picker-quick'
 const demoCode={Code:'000861',Secret:'fixture-only'}
 const host='127.0.0.1',port=18612
 const uid='1234567890abcdef1234567890abcdef', serverId='f'.repeat(32)
@@ -45,7 +47,7 @@ const server=http.createServer((req,res)=>{
  if(p==='/branding/configuration')return json({LoginDisclaimer:'Local simulated API',CustomCss:'',SplashscreenEnabled:false})
  if(p.startsWith('/branding/css'))return send(200,'text/css','')
  if(p.startsWith('/branding/'))return send(404,'text/plain','')
- if(p==='/users/public')return json([])
+ if(p==='/users/public')return json(picker?[user]:[])
  if(p==='/users/authenticatebyname'||(quick&&p==='/users/authenticatewithquickconnect'))return json({User:user,SessionInfo:{Id:'861',UserId:uid,ServerId:serverId,UserName:user.Name,SupportedCommands:[],PlayableMediaTypes:['Audio','Video']},AccessToken:'local-demo-only-861',ServerId:serverId})
  if(p==='/users/me'||p==='/users/'+uid)return json(user)
  if(p==='/users')return json([user])

@@ -9,7 +9,9 @@ import time
 import urllib.request
 
 udid, keyboard, directory, pid = sys.argv[1:]
-quick = os.environ.get('SCENARIO') == 'quick'
+scenario = os.environ.get('SCENARIO', 'manual')
+picker = scenario.startswith('picker-')
+quick = scenario in ('quick', 'picker-quick')
 out = pathlib.Path(directory)
 out.mkdir(parents=True, exist_ok=True)
 notes = (out / 'observations.jsonl').open('w')
@@ -129,11 +131,22 @@ def enter(key):
 def check():
     if not command()['ready']:
         raise RuntimeError('Input driver not ready')
-    if not wait_for('user', 160):
+    if not wait_for('profile' if picker else 'user', 160):
         capture('no-login-page')
         raise RuntimeError('Did not reach the login form')
     before = capture('01-login')
-    if os.environ.get('SCENARIO') == 'password':
+    if picker:
+        if 'user' in before['fields'] or 'profile' not in before['fields']:
+            raise RuntimeError('Expected the user picker with no login field')
+        trace('01-before-input')
+        if not quick:
+            field('manual')
+            if not wait_for('user', 40):
+                capture('01-no-form')
+                raise RuntimeError('Could not switch from the picker to manual login')
+            before = capture('01-manual')
+            trace('01-manual-before-tap')
+    if scenario == 'password':
         field('password')
         first = capture('02-first-password-tap', 2.5)
         if first['taps'] <= before['taps']:
@@ -156,10 +169,13 @@ def check():
         field('quick')
         capture('02-quick-connect', 1)
         for _ in range(45):
-            if 'user' not in report()['fields']:
+            if ('profile' if picker else 'user') not in report()['fields']:
                 break
             time.sleep(1)
-        capture('06-quick-signed-in', 3)
+        logged_in = capture('06-quick-result', 3)
+        if 'profile' in logged_in['fields'] or 'user' in logged_in['fields']:
+            raise RuntimeError('Quick Connect did not advance')
+        trace('06-before-search')
     else:
         login(before)
     if wait_for('user', 1):
@@ -232,6 +248,8 @@ def search_page():
     capture('08-dismiss', .9)
     field('search')
     capture('09-refocus', 1.4)
+    if picker and quick:
+        trace('09-refocus')
     result = enter('10-search')
     if result['edits'] <= search['edits'] or result['age_ms'] > 3000:
         trace('10-no-input')

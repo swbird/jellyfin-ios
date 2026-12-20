@@ -3,6 +3,8 @@
     const fields = {
         user: '#txtManualName',
         quick: 'button.btnQuick',
+        manual: 'button.btnManual',
+        profile: '#divUsers .card',
         password: '#txtManualPassword',
         submit: 'form button[type=submit].button-submit',
         search: '#searchTextInput'

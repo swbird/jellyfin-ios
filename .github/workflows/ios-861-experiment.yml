@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   compare:
-    if: github.event.before == 'dc9ebfab41f25344206a9bf0f0e25b29e025d73e' && github.repository == 'swbird/jellyfin-ios' && github.actor == 'swbird'
+    if: github.event.before == '8c72733817cefe2f04309e533ecfc797dd46bedb' && github.repository == 'swbird/jellyfin-ios' && github.actor == 'swbird'
     permissions:
       contents: read
       actions: read
@@ -22,16 +22,10 @@ jobs:
       max-parallel: 4
       matrix:
         include:
-          - {ios: '27.2', variant: Baseline-zh, scenario: manual}
-          - {ios: '27.2', variant: Patched-zh, scenario: manual}
-          - {ios: '27.2', variant: Baseline-zh, scenario: quick}
-          - {ios: '27.2', variant: Patched-zh, scenario: quick}
-          - {ios: '27.2', variant: Baseline-zh, scenario: password}
-          - {ios: '27.2', variant: Patched-zh, scenario: password}
-          - {ios: '27.0', variant: Baseline-zh, scenario: manual}
-          - {ios: '27.0', variant: Patched-zh, scenario: manual}
-          - {ios: '27.0', variant: Baseline-en, scenario: manual}
-          - {ios: '27.0', variant: Patched-en, scenario: manual}
+          - {ios: '27.2', variant: Baseline-zh, scenario: picker-quick}
+          - {ios: '27.2', variant: Patched-zh, scenario: picker-quick}
+          - {ios: '27.2', variant: Baseline-zh, scenario: picker-manual}
+          - {ios: '27.2', variant: Patched-zh, scenario: picker-manual}
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       IOS: ${{ matrix.ios }}
